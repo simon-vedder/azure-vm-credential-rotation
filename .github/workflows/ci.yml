@@ -82,7 +82,7 @@ jobs:
       # edits the Bicep and forgets to rebuild, the button deploys the old template.
       - name: Committed ARM template matches the Bicep
         run: |
-          strip='walk(if type == "object" then del(.metadata) | del(.templateHash) else . end)'
+          strip='walk(if type == "object" then del(._generator) else . end)'
           if ! diff -q <(jq -S "$strip" /tmp/azuredeploy.json) <(jq -S "$strip" deploy/azuredeploy.json) > /dev/null; then
             echo "deploy/azuredeploy.json is stale. Run: az bicep build --file deploy/main.bicep --outfile deploy/azuredeploy.json (Bicep 0.46.1)"
             diff <(jq -S "$strip" /tmp/azuredeploy.json) <(jq -S "$strip" deploy/azuredeploy.json) | head -40
