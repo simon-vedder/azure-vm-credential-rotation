@@ -68,6 +68,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Pinned: different Bicep versions emit different templates, which would make the drift
+      # check below fail for the wrong reason. Bump here and rebuild azuredeploy.json together.
+      - name: Install Bicep 0.46.1
+        run: az bicep install --version v0.46.1
+
       # az bicep build is a full type and scope check, and it is what caught the cross-resource-group
       # diagnostic setting and the for-loop over runtime values while this was being written.
       - name: Build
@@ -77,9 +82,10 @@ jobs:
       # edits the Bicep and forgets to rebuild, the button deploys the old template.
       - name: Committed ARM template matches the Bicep
         run: |
-          if ! diff -q /tmp/azuredeploy.json deploy/azuredeploy.json > /dev/null; then
-            echo "deploy/azuredeploy.json is stale. Run: az bicep build --file deploy/main.bicep --outfile deploy/azuredeploy.json"
-            diff /tmp/azuredeploy.json deploy/azuredeploy.json | head -40
+          strip='walk(if type == "object" then del(.metadata) | del(.templateHash) else . end)'
+          if ! diff -q <(jq -S "$strip" /tmp/azuredeploy.json) <(jq -S "$strip" deploy/azuredeploy.json) > /dev/null; then
+            echo "deploy/azuredeploy.json is stale. Run: az bicep build --file deploy/main.bicep --outfile deploy/azuredeploy.json (Bicep 0.46.1)"
+            diff <(jq -S "$strip" /tmp/azuredeploy.json) <(jq -S "$strip" deploy/azuredeploy.json) | head -40
             exit 1
           fi
           echo 'In step with the Bicep.'
