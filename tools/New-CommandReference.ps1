@@ -9,43 +9,23 @@ and commit the result. CI runs it with -Check and fails when the committed files
 
 Writes one page per exported command plus an index with the module-wide requirements.
 
+The pages under simonvedder.com/tools are built from docs/commands by the site's own sync, not by
+this script: run `npm run tools:commands` in the site repository after committing the result.
+
 .PARAMETER Check
 Generate into a temporary folder and compare against docs/commands. Exits non-zero on a difference
 instead of writing anything.
-
-.PARAMETER SiteContentPath
-Also write the same content as pages for simonvedder.com/tools, into
-<path>/<repo name>/. Same source, different wrapper.
-
-.PARAMETER SiteInclude
-Which pages the site publishes, by name. Without it, all of them.
 
 .EXAMPLE
 ./tools/New-CommandReference.ps1
 
 .EXAMPLE
 ./tools/New-CommandReference.ps1 -Check
-
-.EXAMPLE
-# Regenerate everything, and publish only the script to the tools site. The module commands are
-./tools/New-CommandReference.ps1 -SiteContentPath ../simonvedder-tools/src/content/commands
 #>
 [CmdletBinding()]
 param(
     [Parameter()]
-    [switch]$Check,
-
-    # Also write the pages in the shape simonvedder.com/tools expects: frontmatter with tool,
-    # command, synopsis and order, and no heading of their own. Point it at the tools site's
-    # src/content/commands folder.
-    [Parameter()]
-    [string]$SiteContentPath,
-
-    # Which of them the site publishes. The site documents what the tool offers, and this tool
-    # offers a script; the module lives in the repository and is documented in docs/commands.
-    # Without it, everything is published.
-    [Parameter()]
-    [string[]]$SiteInclude
+    [switch]$Check
 )
 
 $ErrorActionPreference = 'Stop'
@@ -81,44 +61,7 @@ function Format-Cell {
     return (($Text -replace '\s*\n\s*', ' ') -replace '\|', '\|').Trim()
 }
 
-# The .NOTES block is "Label: value" with indented continuation lines. Rendered as-is it is a grey
-# wall; as a table the permissions line is something a reader can find. The site's node sync does
-# this for the other tool, so doing it here keeps every command page looking the same.
-$notesDrop = @('Author', 'Version', 'Created', 'LastModified')
-$notesRename = @{ RequiredPermissions = 'Permissions' }
-function ConvertTo-RequirementsTable {
-    param([string[]]$Lines)
-
-    $rows = [System.Collections.Generic.List[object]]::new()
-    foreach ($line in $Lines) {
-        $start = [regex]::Match($line, '^([A-Za-z][A-Za-z ]*?):\s+(.*)$')
-        if ($start.Success) {
-            $rows.Add([pscustomobject]@{ Label = $start.Groups[1].Value.Trim(); Parts = [System.Collections.Generic.List[string]]@($start.Groups[2].Value.Trim()) })
-        }
-        elseif ($line.Trim()) {
-            # A line before the first label belongs to no row, and a table has nowhere to put it.
-            # A .NOTES block written as prose is not a label list, so it stays prose rather than
-            # losing its opening paragraph on the way to the site.
-            if (-not $rows.Count) { return $null }
-            $rows[$rows.Count - 1].Parts.Add($line.Trim())
-        }
-    }
-    if (-not $rows.Count) { return $null }
-
-    $out = [System.Collections.Generic.List[string]]::new()
-    $out.Add('| | |')
-    $out.Add('|---|---|')
-    foreach ($row in $rows) {
-        if ($row.Label -in $notesDrop) { continue }
-        $label = if ($notesRename.ContainsKey($row.Label)) { $notesRename[$row.Label] } else { $row.Label }
-        $out.Add("| **$label** | $(Format-Cell ($row.Parts -join ' ')) |")
-    }
-    if ($out.Count -le 2) { return $null }
-    return $out
-}
-
 $pages = @{}
-$sitePages = @{}
 # An undocumented parameter and a missing example both render as a hole on the published page -
 # an empty table cell, or a code block with nothing in it. Neither breaks the build, so both stay
 # broken until somebody reads the site. Collected here and reported at the end instead.
@@ -238,55 +181,6 @@ foreach ($command in $documented) {
     $lines.Add('*Generated from the comment-based help by `tools/New-CommandReference.ps1`. Edit the help in the function, not this file.*')
 
     $pages["$fileKey.md"] = ($lines -join "`n").TrimEnd() + "`n"
-
-    # The site template supplies the heading and the navigation, so its page is the same content
-    # from '## Syntax' down, with the synopsis moved into frontmatter.
-    $body = [System.Collections.Generic.List[string]]::new()
-    if ($description) { $body.Add($description); $body.Add('') }
-    $started = $false
-    $inNotes = $false
-    $noteLines = [System.Collections.Generic.List[string]]::new()
-    foreach ($line in $lines) {
-        if ($line -eq '## Syntax') { $started = $true }
-        if (-not $started) { continue }
-        if ($line -eq '---') { break }
-        if ($line -eq '## Requirements and notes') {
-            $body.Add('## Requirements'); $body.Add('')
-            $inNotes = $true; $noteLines.Clear(); continue
-        }
-        if ($inNotes) {
-            if ($line.StartsWith('## ')) {
-                $table = ConvertTo-RequirementsTable -Lines $noteLines
-                if ($table) { $table | ForEach-Object { $body.Add($_) } } else { $noteLines | ForEach-Object { $body.Add($_) } }
-                $body.Add(''); $inNotes = $false; $body.Add($line); continue
-            }
-            foreach ($noteLine in ($line -split "`r?`n")) { $noteLines.Add($noteLine) }
-            continue
-        }
-        $body.Add($line)
-    }
-    if ($inNotes) {
-        $table = ConvertTo-RequirementsTable -Lines $noteLines
-        if ($table) { $table | ForEach-Object { $body.Add($_) } } else { $noteLines | ForEach-Object { $body.Add($_) } }
-        $body.Add('')
-    }
-    # Read before write, and sign in before either: the order someone works in, not the alphabet.
-    $verbRank = @{ Connect = 1; Test = 2; Get = 3; Export = 4; Show = 5; Start = 6; Invoke = 7; Complete = 8; Set = 9; New = 10; Add = 11; Update = 12; Remove = 13; Restore = 14; Disconnect = 15 }
-    $verb = ($name -split '-')[0]
-    $rank = if ($verbRank.ContainsKey($verb)) { $verbRank[$verb] } else { 20 }
-    $sitePages[$fileKey] = [pscustomobject]@{
-        Command   = $name
-        Synopsis  = $synopsis
-        Order     = if ($isScript) { 1 } else { 10 + $rank }
-        Group     = if ($isScript) { 'The runbook' } else { 'The module' }
-        GroupNote = if ($isScript) {
-            'What Azure Automation runs on the schedule. It authenticates, reads its settings from the automation variables, and calls the module.'
-        }
-        else {
-            'The commands the runbook calls, and the same ones you can run locally after Install-Module AzureVMCredentialRotation.'
-        }
-        Body      = ($body -join "`n").TrimEnd() + "`n"
-    }
 }
 
 # ---- index -------------------------------------------------------------------------------------
@@ -366,33 +260,6 @@ if ($Check) {
     }
     "The command reference matches the help of $($commands.Count) command(s)."
     return
-}
-
-if ($SiteContentPath) {
-    $repoName = Split-Path -Path $repoRoot -Leaf
-    $siteTarget = Join-Path $SiteContentPath $repoName
-    $null = New-Item -ItemType Directory -Path $siteTarget -Force
-    foreach ($file in @(Get-ChildItem -Path $siteTarget -Filter '*.md' -ErrorAction SilentlyContinue)) { Remove-Item -Path $file.FullName -Force }
-    $publish = @($sitePages.Keys | Where-Object { -not $SiteInclude -or $_ -in $SiteInclude } | Sort-Object { $sitePages[$_].Order })
-    if (-not $publish.Count) { throw "-SiteInclude matched none of: $(($sitePages.Keys | Sort-Object) -join ', ')" }
-    $needsGroups = @($publish | ForEach-Object { $sitePages[$_].Group } | Sort-Object -Unique).Count -gt 1
-    foreach ($key in $publish) {
-        $page = $sitePages[$key]
-        $front = @(
-            '---'
-            "tool: $repoName"
-            "command: $($page.Command)"
-            "synopsis: `"$($page.Synopsis -replace '"', '\"')`""
-            "order: $($page.Order)"
-            if ($needsGroups) { "group: `"$($page.Group)`"" }
-            if ($needsGroups) { "groupNote: `"$($page.GroupNote)`"" }
-            '---'
-            ''
-        ) -join "`n"
-        $fileName = ($page.Command -replace '\.ps1$', '').ToLowerInvariant() + '.md'
-        Set-Content -Path (Join-Path $siteTarget $fileName) -Value ($front + $page.Body) -Encoding utf8 -NoNewline
-    }
-    "Wrote $($publish.Count) page(s) to $siteTarget"
 }
 
 $null = New-Item -ItemType Directory -Path $target -Force
